@@ -74,6 +74,11 @@ public class SearchService(SettingBean settingBean) : ISearchService
         }
     }
 
+    /// <summary>
+    /// 歌词并行获取的最大并发数，兼顾速度与服务端限流。
+    /// </summary>
+    private const int MaxLyricParallelism = 6;
+
     public Dictionary<string, ResultVo<SaveVo>> SearchSongs(List<InputSongId> inputSongIds, SettingBean settingBean)
     {
         LastLocalCacheHitCount = 0;
@@ -123,39 +128,52 @@ public class SearchService(SettingBean settingBean) : ISearchService
                 continue;
             }
 
+            // 批量获取歌曲详情（已按 300 首/批聚合）
             var songResp = musicApi.GetSongVo(notCachedSongIds.ToArray());
 
-            foreach (var (songId, resultVo) in songResp)
+            // 并行获取歌词：每首歌一次 HTTP 请求，串行是最大瓶颈
+            var parallelResults = new System.Collections.Concurrent.ConcurrentDictionary<string, ResultVo<SaveVo>>();
+
+            System.Threading.Tasks.Parallel.ForEach(songResp,
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = MaxLyricParallelism },
+                pair =>
+                {
+                    var songId = pair.Key;
+                    var resultVo = pair.Value;
+                    ResultVo<SaveVo> songResult;
+
+                    try
+                    {
+                        var songVo = resultVo.Assert().Data;
+
+                        var lyricVo = musicApi.GetLyricVo(songVo.Id, songVo.DisplayId, isVerbatimLyric).Assert().Data;
+                        lyricVo.Duration = songVo.Duration;
+
+                        var index = songIndexDict[songId];
+
+                        var saveVo = new SaveVo(index, songVo, lyricVo);
+                        songResult = new ResultVo<SaveVo>(saveVo);
+                        LocalSongCacheService.SaveCache(settingBean, searchSourcePair.Key, songId, saveVo);
+                    }
+                    catch (WebException ex)
+                    {
+                        _logger.Error(ex, "SearchBySongId network error, songId: {SongId}, delay: {Delay}", songId,
+                            NetworkUtils.GetWebRoundtripTime(50));
+                        songResult = ResultVo<SaveVo>.Failure(ErrorMsgConst.NETWORK_ERROR);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Error(ex, "SearchBySongId error, songId: {SongId}, message: {ErrorMsg}", songId,
+                            ex.Message);
+                        songResult = ResultVo<SaveVo>.Failure(ex.Message);
+                    }
+
+                    parallelResults[songId] = songResult;
+                });
+
+            foreach (var pair in parallelResults)
             {
-                ResultVo<SaveVo> songResult;
-
-                try
-                {
-                    var songVo = resultVo.Assert().Data;
-
-                    var lyricVo = musicApi.GetLyricVo(songVo.Id, songVo.DisplayId, isVerbatimLyric).Assert().Data;
-                    lyricVo.Duration = songVo.Duration;
-
-                    var index = songIndexDict[songId];
-
-                    var saveVo = new SaveVo(index, songVo, lyricVo);
-                    songResult = new ResultVo<SaveVo>(saveVo);
-                    LocalSongCacheService.SaveCache(settingBean, searchSourcePair.Key, songId, saveVo);
-                }
-                catch (WebException ex)
-                {
-                    _logger.Error(ex, "SearchBySongId network error, songId: {SongId}, delay: {Delay}", songId,
-                        NetworkUtils.GetWebRoundtripTime(50));
-                    songResult = ResultVo<SaveVo>.Failure(ErrorMsgConst.NETWORK_ERROR);
-                }
-                catch (Exception ex)
-                {
-                    _logger.Error(ex, "SearchBySongId error, songId: {SongId}, message: {ErrorMsg}", songId,
-                        ex.Message);
-                    songResult = ResultVo<SaveVo>.Failure(ex.Message);
-                }
-
-                resultDict[songId] = songResult;
+                resultDict[pair.Key] = pair.Value;
             }
         }
 

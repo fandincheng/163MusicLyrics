@@ -549,15 +549,22 @@ public static partial class LyricUtils
     }
 
     /// <summary>
+    /// 缓存语言识别器，避免每次调用都从嵌入资源加载 XML 模型。
+    /// </summary>
+    private static readonly Lazy<RankedLanguageIdentifier> LanguageIdentifier = new(() =>
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(
+            assembly.GetManifestResourceNames().Single(str => str.EndsWith("Core14.profile.xml")));
+        return new RankedLanguageIdentifierFactory().Load(stream);
+    });
+
+    /// <summary>
     /// 推断歌词语言
     /// </summary>
     private static LanguageEnum CertainLanguage(List<LyricLineVo> lineVos)
     {
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(assembly.GetManifestResourceNames()
-            .Single(str => str.EndsWith("Core14.profile.xml")));
-        var factory = new RankedLanguageIdentifierFactory();
-        var identifier = factory.Load(stream);
+        var identifier = LanguageIdentifier.Value;
 
         var certainDict = new Dictionary<LanguageEnum, int>();
         foreach (var one in lineVos)
@@ -577,7 +584,7 @@ public static partial class LyricUtils
                 certainDict[languageEnum]++;
             }
         }
-            
+
         return certainDict.Count == 0 ? LanguageEnum.OTHER : certainDict.MaxBy(pair => pair.Value).Key;
     }
 

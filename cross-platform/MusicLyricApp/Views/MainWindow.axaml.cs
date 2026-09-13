@@ -48,9 +48,7 @@ public partial class MainWindow : Window, IWindowProvider
                 try
                 {
                     // 从网络加载封面图片
-                    var client = new WebClient();
-                    NetworkClientFactory.ConfigureWebClient(client);
-                    var imageData = await client.DownloadDataTaskAsync(saveVo.SongVo.Pics);
+                    var imageData = await NetworkClientFactory.SharedHttpClient.GetByteArrayAsync(saveVo.SongVo.Pics);
                     var stream = new MemoryStream(imageData);
                     var bitmap = new Bitmap(stream);
                     AlbumCoverImage.Source = bitmap;

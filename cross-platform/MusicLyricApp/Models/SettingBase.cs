@@ -129,6 +129,31 @@ public class ConfigBean
     public bool DownloadCoverAndSongLinkOnSave = false;
 
     /// <summary>
+    /// 下载音频时是否启用 ffmpeg 转码为标准 FLAC/MP3 并写入元数据
+    /// </summary>
+    public bool AudioConvertEnabled = false;
+
+    /// <summary>
+    /// 转码目标格式
+    /// </summary>
+    public AudioConvertFormatEnum AudioConvertFormat = AudioConvertFormatEnum.MP3;
+
+    /// <summary>
+    /// 转码质量：MP3 为码率 kbps（如 320），FLAC 为压缩级别 0-12（如 8）
+    /// </summary>
+    public string AudioConvertQuality = "320";
+
+    /// <summary>
+    /// 转码时是否写入元数据（歌名/歌手/专辑/发行时间/封面）
+    /// </summary>
+    public bool AudioWriteMetadata = true;
+
+    /// <summary>
+    /// ffmpeg 可执行文件路径，留空时自动查找（程序目录 > 系统 PATH）
+    /// </summary>
+    public string FfmpegPath = "";
+
+    /// <summary>
     /// 本地搜索缓存目录
     /// </summary>
     public string SearchCacheFolderPath = "";

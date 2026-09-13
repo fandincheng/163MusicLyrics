@@ -364,6 +364,51 @@ public partial class SettingParamViewModel : ViewModelBase
         _settingBean.Config.DownloadCoverAndSongLinkOnSave = value;
     }
 
+    // 24.1 音频转码启用
+    [ObservableProperty] private bool _audioConvertEnabled;
+
+    partial void OnAudioConvertEnabledChanged(bool value)
+    {
+        _settingBean.Config.AudioConvertEnabled = value;
+    }
+
+    // 24.2 音频转码格式
+    public ObservableCollection<EnumDisplayHelper.EnumDisplayItem<AudioConvertFormatEnum>> AudioConvertFormats { get; } =
+        EnumDisplayHelper.GetEnumDisplayCollection<AudioConvertFormatEnum>();
+
+    [ObservableProperty]
+    private EnumDisplayHelper.EnumDisplayItem<AudioConvertFormatEnum> _selectedAudioConvertFormatItem;
+
+    partial void OnSelectedAudioConvertFormatItemChanged(
+        EnumDisplayHelper.EnumDisplayItem<AudioConvertFormatEnum>? value)
+    {
+        if (value != null) _settingBean.Config.AudioConvertFormat = value.Value;
+    }
+
+    // 24.3 音频转码质量
+    [ObservableProperty] private string _audioConvertQuality;
+
+    partial void OnAudioConvertQualityChanged(string value)
+    {
+        _settingBean.Config.AudioConvertQuality = value;
+    }
+
+    // 24.4 写入元数据
+    [ObservableProperty] private bool _audioWriteMetadata;
+
+    partial void OnAudioWriteMetadataChanged(bool value)
+    {
+        _settingBean.Config.AudioWriteMetadata = value;
+    }
+
+    // 24.5 ffmpeg 路径
+    [ObservableProperty] private string _ffmpegPath;
+
+    partial void OnFfmpegPathChanged(string value)
+    {
+        _settingBean.Config.FfmpegPath = value;
+    }
+
     // 25. 搜索缓存目录
     [ObservableProperty] private string _searchCacheFolderPath;
 
@@ -440,6 +485,11 @@ public partial class SettingParamViewModel : ViewModelBase
         LrcMergeSeparator = _settingBean.Param.LrcMergeSeparator;
         SaveFolderPath = _settingBean.Config.LastSaveFolderPath;
         DownloadCoverAndSongLinkOnSave = _settingBean.Config.DownloadCoverAndSongLinkOnSave;
+        AudioConvertEnabled = _settingBean.Config.AudioConvertEnabled;
+        SelectedAudioConvertFormatItem = AudioConvertFormats.First(item => Equals(item.Value, _settingBean.Config.AudioConvertFormat));
+        AudioConvertQuality = string.IsNullOrWhiteSpace(_settingBean.Config.AudioConvertQuality) ? "320" : _settingBean.Config.AudioConvertQuality;
+        AudioWriteMetadata = _settingBean.Config.AudioWriteMetadata;
+        FfmpegPath = _settingBean.Config.FfmpegPath;
         SearchCacheFolderPath = _settingBean.Config.SearchCacheFolderPath;
         SearchCacheMaxSizeMbText = (_settingBean.Config.SearchCacheMaxSizeMb <= 0 ? 128 : _settingBean.Config.SearchCacheMaxSizeMb).ToString();
         SearchCacheSizeError = string.Empty;

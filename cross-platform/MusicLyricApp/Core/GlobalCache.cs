@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using MusicLyricApp.Models;
 
@@ -6,7 +7,7 @@ namespace MusicLyricApp.Core;
 
 public static class GlobalCache
 {
-    private static readonly Dictionary<CacheType, Dictionary<object, object>> Cache = new();
+    private static readonly ConcurrentDictionary<CacheType, ConcurrentDictionary<object, object>> Cache = new();
 
     public static ResultVo<T> Process<T>(object keyPrefix, CacheType cacheType, string key, Func<ResultVo<T>> cacheFunc)
     {
@@ -57,10 +58,8 @@ public static class GlobalCache
         {
             return (T)result;
         }
-        else
-        {
-            return default;
-        }
+
+        return default;
     }
 
     public static void DoCache<TValue>(object keyPrefix, CacheType cacheType, Func<TValue, string> keyFunc,
@@ -75,23 +74,13 @@ public static class GlobalCache
 
     public static void DoCache(object keyPrefix, CacheType cacheType, string originKey, object value)
     {
-        if (!Cache.TryGetValue(cacheType, out var dictionary))
-        {
-            dictionary = new Dictionary<object, object>();
-            Cache.Add(cacheType, dictionary);
-        }
-
+        var dictionary = Cache.GetOrAdd(cacheType, _ => new ConcurrentDictionary<object, object>());
         dictionary[AddPrefix(keyPrefix, originKey)] = value;
     }
 
     private static string AddPrefix(object prefix, string key)
     {
         return $"{prefix}^{key}";
-    }
-
-    private static string DelPrefix(string key)
-    {
-        return key.Split('^')[1];
     }
 }
 

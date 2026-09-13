@@ -94,6 +94,15 @@ public enum ThemeModeEnum
     [Description("暗黑")] DARK = 2,
 }
 
+/// <summary>
+/// 音频转码目标格式
+/// </summary>
+public enum AudioConvertFormatEnum
+{
+    [Description("FLAC (无损)")] FLAC = 0,
+    [Description("MP3 (有损)")] MP3 = 1
+}
+
 public enum LanguageEnum
 {
     /// <summary>
