@@ -310,6 +310,42 @@ public partial class SettingParamViewModel : ViewModelBase
     // 28. 启动时加载到下载管理的缓存歌曲数量
     public NumberSetting SearchCacheStartupLoadLimit { get; }
 
+    // 29. 下载后转换音频
+    [ObservableProperty] private bool _audioConvertEnabled;
+
+    partial void OnAudioConvertEnabledChanged(bool value)
+    {
+        _settingBean.Config.AudioConvertEnabled = value;
+    }
+
+    // 30. 目标音频格式
+    public EnumChoice<AudioConvertFormatEnum> AudioConvertFormat { get; }
+
+    /// <summary>Only the MP3 bitrate applies when MP3 is the target format.</summary>
+    public bool IsMp3Target => AudioConvertFormat.Value == AudioConvertFormatEnum.MP3;
+
+    // 31. MP3 比特率
+    public NumberSetting AudioConvertMp3Bitrate { get; }
+
+    // 32. FLAC 压缩级别
+    public NumberSetting AudioConvertFlacLevel { get; }
+
+    // 33. 写入元数据
+    [ObservableProperty] private bool _audioWriteMetadata;
+
+    partial void OnAudioWriteMetadataChanged(bool value)
+    {
+        _settingBean.Config.AudioWriteMetadata = value;
+    }
+
+    // 34. 转换器路径
+    [ObservableProperty] private string _audioConverterPath = string.Empty;
+
+    partial void OnAudioConverterPathChanged(string value)
+    {
+        _settingBean.Config.AudioConverterPath = value;
+    }
+
     private SettingBean _settingBean = new();
 
     public SettingParamViewModel()
@@ -341,6 +377,17 @@ public partial class SettingParamViewModel : ViewModelBase
         ChineseProcessRule = new(value => config().ChineseProcessRule = value);
         ThemeMode = new(value => config().ThemeMode = value);
         VerbatimLyricMode = new(value => config().VerbatimLyricMode = value);
+        AudioConvertFormat = new(value =>
+        {
+            config().AudioConvertFormat = value;
+            OnPropertyChanged(nameof(IsMp3Target));
+        });
+        AudioConvertMp3Bitrate = new(32, 320, () => LocalizationService.Get("Settings.Audio.BitrateRange"),
+            bitrate => config().AudioConvertMp3Bitrate = bitrate,
+            notANumber: () => LocalizationService.Get("Settings.Audio.BitrateRange"));
+        AudioConvertFlacLevel = new(0, 8, () => LocalizationService.Get("Settings.Audio.FlacLevelRange"),
+            level => config().AudioConvertFlacLevel = level,
+            notANumber: () => LocalizationService.Get("Settings.Audio.FlacLevelRange"));
         SearchCacheMaxSizeMb = new(1, 2048, () => LocalizationService.Get("Status.Settings.CacheRangeInvalid"),
             size => config().SearchCacheMaxSizeMb = size,
             notANumber: () => LocalizationService.Get("Status.Settings.CacheNumberInvalid"));
@@ -406,6 +453,16 @@ public partial class SettingParamViewModel : ViewModelBase
         SaveFolderPath = _settingBean.Config.LastSaveFolderPath;
         DownloadCoverAndSongLinkOnSave = _settingBean.Config.DownloadCoverAndSongLinkOnSave;
         SearchCacheEnabled = _settingBean.Config.SearchCacheEnabled;
+        AudioConvertEnabled = _settingBean.Config.AudioConvertEnabled;
+        AudioConvertFormat.Value = _settingBean.Config.AudioConvertFormat;
+        AudioConvertMp3Bitrate.Load(_settingBean.Config.AudioConvertMp3Bitrate is > 0 and <= 320
+            ? _settingBean.Config.AudioConvertMp3Bitrate
+            : 320);
+        AudioConvertFlacLevel.Load(_settingBean.Config.AudioConvertFlacLevel is >= 0 and <= 8
+            ? _settingBean.Config.AudioConvertFlacLevel
+            : 5);
+        AudioWriteMetadata = _settingBean.Config.AudioWriteMetadata;
+        AudioConverterPath = _settingBean.Config.AudioConverterPath;
         SearchCacheFolderPath = _settingBean.Config.SearchCacheFolderPath;
         SearchCacheMaxSizeMb.Load(_settingBean.Config.SearchCacheMaxSizeMb <= 0 ? 128 : _settingBean.Config.SearchCacheMaxSizeMb);
         SearchCacheStartupLoadLimit.Load(_settingBean.Config.SearchCacheStartupLoadLimit);

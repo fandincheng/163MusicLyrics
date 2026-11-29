@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Threading.Tasks;
 using MusicLyricApp.Models;
 
 namespace MusicLyricApp.Core.Service;
@@ -32,12 +33,76 @@ public static class NetworkClientFactory
         _proxyPassword = password ?? "";
     }
 
+    private static readonly object HandlerLock = new();
+    private static SocketsHttpHandler? _sharedHandler;
+    private static string _sharedHandlerKey = "";
+
+    /// <summary>
+    /// One connection pool for the whole process. Every call used to create its own handler, so each request
+    /// opened a fresh TCP/TLS connection; searching and saving a batch of songs paid that handshake hundreds of
+    /// times. The pool is rebuilt only when the proxy settings change.
+    /// </summary>
+    private static SocketsHttpHandler GetSharedHandler()
+    {
+        var key = string.Join("|", _proxyMode, _proxyHost, _proxyPort, _proxyUsername, _proxyPassword);
+
+        lock (HandlerLock)
+        {
+            if (_sharedHandler != null && _sharedHandlerKey == key)
+            {
+                return _sharedHandler;
+            }
+
+            var handler = new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
+                MaxConnectionsPerServer = 64,
+                EnableMultipleHttp2Connections = true,
+                AutomaticDecompression = DecompressionMethods.All,
+                ConnectTimeout = TimeSpan.FromSeconds(15),
+                ResponseDrainTimeout = TimeSpan.FromSeconds(5)
+            };
+
+            switch (_proxyMode)
+            {
+                case NetworkProxyModeEnum.DIRECT_CONNECT:
+                    handler.UseProxy = false;
+                    handler.Proxy = null;
+                    break;
+                case NetworkProxyModeEnum.HTTP_PROXY:
+                    var proxy = BuildHttpProxy();
+                    handler.UseProxy = proxy != null;
+                    handler.Proxy = proxy;
+                    break;
+                default:
+                    handler.UseProxy = true;
+                    handler.Proxy = HttpClient.DefaultProxy;
+                    break;
+            }
+
+            var previous = _sharedHandler;
+            _sharedHandler = handler;
+            _sharedHandlerKey = key;
+
+            // Give in-flight requests on the old pool a moment before it is torn down.
+            if (previous != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                    previous.Dispose();
+                });
+            }
+
+            return handler;
+        }
+    }
+
     public static HttpClient CreateHttpClient(int timeoutSeconds = 30)
     {
-        var handler = new HttpClientHandler();
-        ApplyProxyMode(handler);
-
-        return new HttpClient(handler, disposeHandler: true)
+        // disposeHandler: false - the pooled handler outlives every individual client.
+        return new HttpClient(GetSharedHandler(), disposeHandler: false)
         {
             Timeout = TimeSpan.FromSeconds(timeoutSeconds)
         };

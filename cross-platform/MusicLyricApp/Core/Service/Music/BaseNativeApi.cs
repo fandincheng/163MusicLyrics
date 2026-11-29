@@ -1,6 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Text;
 using MusicLyricApp.Core.Utils;
 
@@ -27,16 +31,52 @@ public abstract class BaseNativeApi(Func<string> cookieFunc, Func<HttpClient>? h
         return Send(url, content);
     }
 
+    /// <summary>Attempts per request; the music APIs rate-limit bursts, and a retry is far cheaper than a failed save.</summary>
+    private const int MaxAttempts = 3;
+
     private string Send(string url, HttpContent content)
     {
-        using var client = httpClientFactory?.Invoke() ?? NetworkClientFactory.CreateHttpClient();
-        var cookie = cookieFunc.Invoke();
-        client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie",
-            string.IsNullOrWhiteSpace(cookie) ? _defaultCookie : cookie);
-        client.DefaultRequestHeaders.Referrer = new Uri(HttpRefer());
-        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", Useragent);
-        using var response = client.PostAsync(url, content).GetAwaiter().GetResult();
-        response.EnsureSuccessStatusCode();
-        return response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        Exception? lastError = null;
+
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            using var client = httpClientFactory?.Invoke() ?? NetworkClientFactory.CreateHttpClient();
+            var cookie = cookieFunc.Invoke();
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie",
+                string.IsNullOrWhiteSpace(cookie) ? _defaultCookie : cookie);
+            client.DefaultRequestHeaders.Referrer = new Uri(HttpRefer());
+            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", Useragent);
+
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var response = client.PostAsync(url, content, cts.Token).GetAwaiter().GetResult();
+
+                if (attempt < MaxAttempts && IsTransient(response.StatusCode))
+                {
+                    Thread.Sleep(RetryDelay(attempt));
+                    continue;
+                }
+
+                response.EnsureSuccessStatusCode();
+                return response.Content.ReadAsStringAsync(cts.Token).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (attempt < MaxAttempts && IsTransient(ex))
+            {
+                lastError = ex;
+                Thread.Sleep(RetryDelay(attempt));
+            }
+        }
+
+        throw lastError ?? new HttpRequestException($"{url} failed after {MaxAttempts} attempts");
     }
+
+    private static bool IsTransient(HttpStatusCode statusCode) => (int)statusCode is 408 or 425 or 429 or 500
+        or 502 or 503 or 504;
+
+    private static bool IsTransient(Exception ex) =>
+        ex is HttpRequestException or TaskCanceledException or IOException;
+
+    /// <summary>Short backoff; keeps a whole batch moving while still easing off a rate-limited API.</summary>
+    private static TimeSpan RetryDelay(int attempt) => TimeSpan.FromMilliseconds(attempt == 1 ? 400 : 1200);
 }

@@ -12,6 +12,14 @@ public enum NetworkProxyModeEnum
 }
 
 
+/// <summary>目标音频格式。</summary>
+public enum AudioConvertFormatEnum
+{
+    FLAC = 0,
+
+    MP3 = 1
+}
+
 public enum FileConflictStrategyEnum
 {
     OVERWRITE = 0,
@@ -137,6 +145,36 @@ public class ConfigBean
     /// 是否保存搜索记录：开启时搜索结果缓存到本地并在启动时恢复到下载管理；关闭时不读写缓存（#347）
     /// </summary>
     public bool SearchCacheEnabled = true;
+
+    /// <summary>
+    /// 下载直链音乐后转换为标准音频格式（内置 C++ 转换器，无需 ffmpeg）
+    /// </summary>
+    public bool AudioConvertEnabled = false;
+
+    /// <summary>
+    /// 转换的目标格式
+    /// </summary>
+    public AudioConvertFormatEnum AudioConvertFormat = AudioConvertFormatEnum.MP3;
+
+    /// <summary>
+    /// MP3 目标比特率（kbps）
+    /// </summary>
+    public int AudioConvertMp3Bitrate = 320;
+
+    /// <summary>
+    /// FLAC 压缩级别（0-8，越大压缩越慢、体积越小）
+    /// </summary>
+    public int AudioConvertFlacLevel = 5;
+
+    /// <summary>
+    /// 下载直链音乐时写入 歌名/歌手/专辑/时长/封面/发行时间 等元数据
+    /// </summary>
+    public bool AudioWriteMetadata = false;
+
+    /// <summary>
+    /// 转换器路径，留空则在程序目录自动查找
+    /// </summary>
+    public string AudioConverterPath = "";
 
     /// <summary>
     /// 本地搜索缓存目录

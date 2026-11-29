@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Platform.Storage;
 using MusicLyricApp.Core.Service.Music;
@@ -187,14 +188,80 @@ public class StorageService : IStorageService
         using var resp = await client.GetAsync(link);
         resp.EnsureSuccessStatusCode();
 
-        var ext = ResolveAudioExt(link, resp.Content.Headers.ContentType?.MediaType);
-        var file = await CreateOutputFileAsync(folder, $"{OutputStem(saveVo, settingBean)}.{ext}", settingBean);
-        await using var output = await file.OpenWriteAsync();
-        await using var input = await resp.Content.ReadAsStreamAsync();
-        await input.CopyToAsync(output);
-        await output.FlushAsync();
+        var stem = OutputStem(saveVo, settingBean);
+        var sourceExt = ResolveAudioExt(link, resp.Content.Headers.ContentType?.MediaType);
+        var convert = settingBean.Config.AudioConvertEnabled;
+        var metadata = settingBean.Config.AudioWriteMetadata;
 
-        return LocalizationService.Get("Status.Storage.AudioSaved");
+        if (!convert && !metadata)
+        {
+            var file = await CreateOutputFileAsync(folder, $"{stem}.{sourceExt}", settingBean);
+            await using var output = await file.OpenWriteAsync();
+            await using var input = await resp.Content.ReadAsStreamAsync();
+            await input.CopyToAsync(output);
+            await output.FlushAsync();
+
+            return LocalizationService.Get("Status.Storage.AudioSaved");
+        }
+
+        // Converted (or tagged) downloads are written to a temporary file first and only then moved into
+        // place, so a failed conversion leaves a playable file rather than a half-written one.
+        var workDir = CreateWorkDirectory();
+
+        // Kick the cover request off before the audio body is read: the two downloads then overlap.
+        var coverTask = metadata && !string.IsNullOrWhiteSpace(saveVo.SongVo.Pics)
+            ? DownloadCoverToFileAsync(saveVo, workDir)
+            : null;
+
+        var tempPath = Path.Combine(workDir, $"audio{sourceExt}");
+        try
+        {
+            await using (var output = File.Create(tempPath))
+            await using (var input = await resp.Content.ReadAsStreamAsync())
+            {
+                await input.CopyToAsync(output);
+            }
+
+            var targetExt = TargetAudioExtension(settingBean, sourceExt);
+            var targetName = ResolveFileNameWithConflict(folder, $"{stem}.{targetExt}", settingBean);
+            var targetPath = folder.Path?.LocalPath != null
+                ? Path.Combine(folder.Path.LocalPath!, targetName)
+                : Path.Combine(workDir, targetName);
+
+            var coverPath = coverTask == null ? "" : await coverTask;
+
+            var job = new AudioConvertService.AudioJob
+            {
+                SourcePath = tempPath,
+                OutputPath = targetPath,
+                Format = convert ? TargetAudioFormat(settingBean) : "none",
+                Quality = ConvertQuality(settingBean),
+                DurationMs = (int)saveVo.SongVo.Duration,
+                Title = saveVo.SongVo.Name,
+                Artist = string.Join(settingBean.Config.SingerSeparator, saveVo.SongVo.Singer),
+                Album = saveVo.SongVo.Album,
+                Date = saveVo.SongVo.PublishDate,
+                Track = "",
+                Comment = "",
+                CoverPath = coverPath,
+                FallbackPath = folder.Path?.LocalPath != null
+                    ? Path.Combine(folder.Path.LocalPath!,
+                        ResolveFileNameWithConflict(folder, $"{stem}.{sourceExt}", settingBean))
+                    : Path.Combine(workDir, $"{stem}.{sourceExt}")
+            };
+
+            var results = await CreateAudioService(settingBean).ConvertAsync([job]);
+            if (results.Count > 0 && !results[0].Success)
+            {
+                throw new MusicLyricException(results[0].Error);
+            }
+
+            return LocalizationService.Get("Status.Storage.AudioSaved");
+        }
+        finally
+        {
+            TryDeleteDirectory(workDir);
+        }
     }
 
     public async Task<string> DownloadSongPic(SearchResultViewModel searchResult, SettingBean settingBean,
@@ -235,36 +302,108 @@ public class StorageService : IStorageService
             throw new MusicLyricException(preCheck);
         }
 
-        await WriteToFile(await ResolveSaveFolderAsync(settingBean, windowProvider), saveVo, settingBean,
-            searchResult.EditedTextForSave);
-        await DownloadExtraResourcesIfEnabled(saveVo, settingBean, windowProvider);
+        var folder = await ResolveSaveFolderAsync(settingBean, windowProvider);
+        var session = CreateAudioSession(settingBean);
+
+        try
+        {
+            var stem = await WriteToFile(folder, saveVo, settingBean, searchResult.EditedTextForSave);
+            if (session != null)
+            {
+                await DownloadExtraResourcesIfEnabled(saveVo, settingBean, folder, stem, session);
+                await RunAudioSessionAsync(session, settingBean);
+            }
+        }
+        finally
+        {
+            if (session != null) TryDeleteDirectory(session.WorkDir);
+        }
 
         return string.Format(ErrorMsgConst.SAVE_COMPLETE, 1, 0);
     }
+
+    /// <summary>How many songs a batch prepares at once; the work is network bound, not CPU bound.</summary>
+    private const int BatchConcurrency = 4;
 
     private async Task<string> SaveBatchResult(SearchResultViewModel searchResult, SettingBean settingBean,
         IWindowProvider windowProvider)
     {
         var folder = await ResolveSaveFolderAsync(settingBean, windowProvider);
 
+        var items = searchResult.SaveVoMap.Values.ToList();
+        var skipByIndex = new string?[items.Count];
+        var savedByIndex = new bool[items.Count];
+
+        // One audio session for the whole batch: the audio is downloaded to temporary files during the loop
+        // and converted by a single converter run at the end, which is far faster than converting song by
+        // song while the downloads are still going on.
+        var session = CreateAudioSession(settingBean);
+
+        // Lyrics, audio and cover of one song are independent of the next song, so prepare several at a time.
+        // The gate serialises only the file-name/creation step, keeping conflict suffixes correct.
+        var fileGate = new SemaphoreSlim(1, 1);
+
+        try
+        {
+            await Parallel.ForEachAsync(Enumerable.Range(0, items.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = BatchConcurrency },
+                async (index, _) =>
+                {
+                    var saveVo = items[index];
+
+                    try
+                    {
+                        var preCheck = IsSkipStorage(saveVo, settingBean);
+                        if (preCheck != null)
+                        {
+                            skipByIndex[index] = preCheck;
+                            return;
+                        }
+
+                        var stem = await WriteToFile(folder, saveVo, settingBean, null, fileGate);
+                        if (session != null)
+                        {
+                            await DownloadExtraResourcesIfEnabled(saveVo, settingBean, folder, stem, session,
+                                fileGate);
+                        }
+
+                        savedByIndex[index] = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        // One bad song must not abort the rest of the batch.
+                        _logger.Warn(ex, "Save song failed, songId={SongId}", saveVo.SongVo.DisplayId);
+                        skipByIndex[index] = ex.Message;
+                    }
+                });
+
+            if (session != null)
+            {
+                await RunAudioSessionAsync(session, settingBean);
+            }
+        }
+        finally
+        {
+            fileGate.Dispose();
+            if (session != null) TryDeleteDirectory(session.WorkDir);
+        }
+
+        // Rebuild the report in the original song order, so the console output stays readable and stable.
         var skipRes = new Dictionary<string, string>();
         var successRes = new HashSet<string>();
 
-        foreach (var saveVo in searchResult.SaveVoMap.Values)
+        for (var i = 0; i < items.Count; i++)
         {
+            var saveVo = items[i];
             var resKey = $"{saveVo.SongVo.DisplayId}[{saveVo.SongVo.Name}]";
 
-            var preCheck = IsSkipStorage(saveVo, settingBean);
-
-            if (preCheck != null)
+            if (savedByIndex[i])
             {
-                skipRes[resKey] = preCheck;
-            }
-            else
-            {
-                await WriteToFile(folder, saveVo, settingBean);
-                await DownloadExtraResourcesIfEnabled(saveVo, settingBean, folder);
                 successRes.Add(resKey);
+            }
+            else if (skipByIndex[i] != null)
+            {
+                skipRes[resKey] = skipByIndex[i]!;
             }
         }
 
@@ -273,38 +412,137 @@ public class StorageService : IStorageService
         return string.Format(ErrorMsgConst.SAVE_COMPLETE, successRes.Count, skipRes.Count);
     }
 
-    private async Task DownloadExtraResourcesIfEnabled(SaveVo saveVo, SettingBean settingBean, IWindowProvider windowProvider)
+    /// <summary>The audio work of one save run: temporary downloads plus the jobs to convert at the end.</summary>
+    private sealed class AudioSession
     {
-        var folder = await ResolveSaveFolderAsync(settingBean, windowProvider);
-        await DownloadExtraResourcesIfEnabled(saveVo, settingBean, folder);
+        public string WorkDir { get; }
+
+        public List<AudioConvertService.AudioJob> Jobs { get; } = [];
+
+        private int _nextId;
+        private readonly object _jobLock = new();
+
+        public AudioSession(string workDir)
+        {
+            WorkDir = workDir;
+        }
+
+        public int NextId() => Interlocked.Increment(ref _nextId);
+
+        public void AddJob(AudioConvertService.AudioJob job)
+        {
+            lock (_jobLock) Jobs.Add(job);
+        }
+
+        public AudioConvertService.AudioJob[] SnapshotJobs()
+        {
+            lock (_jobLock) return Jobs.ToArray();
+        }
     }
 
-    private async Task DownloadExtraResourcesIfEnabled(SaveVo saveVo, SettingBean settingBean, IStorageFolder folder)
+    /// <summary>Null when neither conversion nor metadata writing nor the extra download is switched on.</summary>
+    private static AudioSession? CreateAudioSession(SettingBean settingBean)
     {
-        if (!settingBean.Config.DownloadCoverAndSongLinkOnSave || _searchService == null)
+        var config = settingBean.Config;
+        if (!config.DownloadCoverAndSongLinkOnSave && !config.AudioConvertEnabled && !config.AudioWriteMetadata)
+        {
+            return null;
+        }
+
+        return new AudioSession(CreateWorkDirectory());
+    }
+
+    private static AudioConvertService CreateAudioService(SettingBean settingBean) =>
+        new(() => settingBean.Config.AudioConverterPath);
+
+    private static string CreateWorkDirectory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "MusicLyricApp", "audio",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch
+        {
+            // A leftover temp folder is harmless and the OS cleans it up eventually.
+        }
+    }
+
+    private static string TargetAudioFormat(SettingBean settingBean) =>
+        settingBean.Config.AudioConvertFormat == AudioConvertFormatEnum.FLAC ? "flac" : "mp3";
+
+    private static string TargetAudioExtension(SettingBean settingBean, string sourceExtension) =>
+        settingBean.Config.AudioConvertEnabled ? TargetAudioFormat(settingBean) : sourceExtension;
+
+    private static int ConvertQuality(SettingBean settingBean) =>
+        settingBean.Config.AudioConvertFormat == AudioConvertFormatEnum.FLAC
+            ? settingBean.Config.AudioConvertFlacLevel
+            : settingBean.Config.AudioConvertMp3Bitrate;
+
+    /// <summary>Downloads the cover into the work folder so the converter can embed it.</summary>
+    private async Task<string> DownloadCoverToFileAsync(SaveVo saveVo, string workDir)
+    {
+        try
+        {
+            var ext = GetImageExt(saveVo.SongVo.Pics);
+            using var client = CreateHttpClient(30);
+            var bytes = await client.GetByteArrayAsync(saveVo.SongVo.Pics);
+            var path = Path.Combine(workDir, $"cover-{Guid.NewGuid():N}.{ext}");
+            await File.WriteAllBytesAsync(path, bytes);
+            return path;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn(ex, "Download cover for metadata failed, songId={SongId}", saveVo.SongVo.DisplayId);
+            return "";
+        }
+    }
+
+    /// <summary>Converts every audio job of the run, in one converter process.</summary>
+    private async Task RunAudioSessionAsync(AudioSession session, SettingBean settingBean)
+    {
+        if (session.Jobs.Count == 0) return;
+
+        var jobs = session.SnapshotJobs();
+        var results = await CreateAudioService(settingBean).ConvertAsync(jobs);
+        for (var i = 0; i < results.Count && i < jobs.Length; i++)
+        {
+            if (!results[i].Success)
+            {
+                _logger.Warn("Audio conversion kept the original file: {Error}", results[i].Error);
+            }
+        }
+    }
+
+    private async Task DownloadExtraResourcesIfEnabled(SaveVo saveVo, SettingBean settingBean,
+        IStorageFolder folder, string baseName, AudioSession session, SemaphoreSlim? fileGate = null)
+    {
+        if (_searchService == null)
         {
             return;
         }
 
-        var baseName = OutputStem(saveVo, settingBean);
+        var config = settingBean.Config;
+        var extras = config.DownloadCoverAndSongLinkOnSave;
+        var metadata = config.AudioWriteMetadata;
+        var convert = config.AudioConvertEnabled;
 
-        try
+        if (!extras && !convert && !metadata)
         {
-            if (!string.IsNullOrWhiteSpace(saveVo.SongVo.Pics))
-            {
-                var ext = GetImageExt(saveVo.SongVo.Pics);
-                var file = await CreateOutputFileAsync(folder, $"{baseName}-cover.{ext}", settingBean);
-                using var client = CreateHttpClient();
-                var bytes = await client.GetByteArrayAsync(saveVo.SongVo.Pics);
-                await using var stream = await file.OpenWriteAsync();
-                await stream.WriteAsync(bytes);
-                await stream.FlushAsync();
-            }
+            return;
         }
-        catch (Exception ex)
-        {
-            _logger.Warn(ex, "Download cover on save failed, songId={SongId}", saveVo.SongVo.DisplayId);
-        }
+
+        // The cover and the audio come from different hosts: start the small cover request first and await it
+        // only once the audio is on disk, so its latency hides behind the much longer audio download.
+        var coverTask = DownloadCoverBytesAsync(saveVo);
+        var coverSaved = false;
 
         try
         {
@@ -312,23 +550,143 @@ public class StorageService : IStorageService
             var linkResult = await Task.Run(() => musicApi.GetSongLink(saveVo.SongVo.DisplayId));
             if (!linkResult.IsSuccess() || string.IsNullOrWhiteSpace(linkResult.Data))
             {
+                await SaveCoverFilesAsync(folder, baseName, settingBean, session, coverTask, fileGate);
+                coverSaved = true;
                 return;
             }
 
-            using var client = CreateHttpClient();
+            using var client = CreateHttpClient(120);
             using var resp = await client.GetAsync(linkResult.Data);
             resp.EnsureSuccessStatusCode();
             var ext = ResolveAudioExt(linkResult.Data, resp.Content.Headers.ContentType?.MediaType);
-            var file = await CreateOutputFileAsync(folder, $"{baseName}.{ext}", settingBean);
-            await using var output = await file.OpenWriteAsync();
-            await using var input = await resp.Content.ReadAsStreamAsync();
-            await input.CopyToAsync(output);
-            await output.FlushAsync();
+
+            if (!convert && !metadata)
+            {
+                // Nothing to do beyond saving the file: keep the old direct path.
+                var file = await CreateOutputFileAsync(folder, $"{baseName}.{ext}", settingBean, fileGate);
+                await using (var output = await file.OpenWriteAsync())
+                await using (var input = await resp.Content.ReadAsStreamAsync())
+                {
+                    await input.CopyToAsync(output);
+                    await output.FlushAsync();
+                }
+
+                await SaveCoverFilesAsync(folder, baseName, settingBean, session, coverTask, fileGate);
+                coverSaved = true;
+                return;
+            }
+
+            var tempPath = Path.Combine(session.WorkDir, $"{session.NextId()}.{ext}");
+            await using (var output = File.Create(tempPath))
+            await using (var input = await resp.Content.ReadAsStreamAsync())
+            {
+                await input.CopyToAsync(output);
+            }
+
+            var coverForTag = await SaveCoverFilesAsync(folder, baseName, settingBean, session, coverTask, fileGate);
+            coverSaved = true;
+
+            var targetExt = TargetAudioExtension(settingBean, ext);
+            var targetPath = ResolveOutputPath(folder, $"{baseName}.{targetExt}", settingBean, session.WorkDir);
+            var fallbackPath = ResolveOutputPath(folder, $"{baseName}.{ext}", settingBean, session.WorkDir);
+
+            session.AddJob(new AudioConvertService.AudioJob
+            {
+                SourcePath = tempPath,
+                OutputPath = targetPath,
+                Format = convert ? TargetAudioFormat(settingBean) : "none",
+                Quality = ConvertQuality(settingBean),
+                DurationMs = (int)saveVo.SongVo.Duration,
+                Title = saveVo.SongVo.Name,
+                Artist = string.Join(config.SingerSeparator, saveVo.SongVo.Singer),
+                Album = saveVo.SongVo.Album,
+                Date = saveVo.SongVo.PublishDate,
+                CoverPath = coverForTag,
+                FallbackPath = fallbackPath
+            });
         }
         catch (Exception ex)
         {
             _logger.Warn(ex, "Download song link on save failed, songId={SongId}", saveVo.SongVo.DisplayId);
         }
+        finally
+        {
+            // The cover is independent of the audio: still write it when the song link failed.
+            if (!coverSaved)
+            {
+                try
+                {
+                    await SaveCoverFilesAsync(folder, baseName, settingBean, session, coverTask, fileGate);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warn(ex, "Save cover on save failed, songId={SongId}", saveVo.SongVo.DisplayId);
+                }
+            }
+        }
+    }
+
+    /// <summary>Downloads the cover once, in the background of the audio download; null on any failure.</summary>
+    private async Task<(byte[] Bytes, string Ext)?> DownloadCoverBytesAsync(SaveVo saveVo)
+    {
+        if (string.IsNullOrWhiteSpace(saveVo.SongVo.Pics))
+        {
+            return null;
+        }
+
+        try
+        {
+            var ext = GetImageExt(saveVo.SongVo.Pics);
+            using var client = CreateHttpClient(30);
+            return (await client.GetByteArrayAsync(saveVo.SongVo.Pics), ext);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn(ex, "Download cover on save failed, songId={SongId}", saveVo.SongVo.DisplayId);
+            return null;
+        }
+    }
+
+    /// <returns>The cover file to embed when metadata is written, otherwise an empty string.</returns>
+    private static async Task<string> SaveCoverFilesAsync(IStorageFolder folder, string baseName,
+        SettingBean settingBean, AudioSession session, Task<(byte[] Bytes, string Ext)?> coverTask,
+        SemaphoreSlim? fileGate)
+    {
+        var cover = await coverTask;
+        if (cover == null)
+        {
+            return "";
+        }
+
+        var bytes = cover.Value.Bytes;
+        var ext = cover.Value.Ext;
+
+        if (settingBean.Config.DownloadCoverAndSongLinkOnSave)
+        {
+            var file = await CreateOutputFileAsync(folder, $"{baseName}-cover.{ext}", settingBean, fileGate);
+            await using var stream = await file.OpenWriteAsync();
+            await stream.WriteAsync(bytes);
+            await stream.FlushAsync();
+        }
+
+        if (!settingBean.Config.AudioWriteMetadata)
+        {
+            return "";
+        }
+
+        var coverPath = Path.Combine(session.WorkDir, $"cover-{session.NextId()}.{ext}");
+        await File.WriteAllBytesAsync(coverPath, bytes);
+        return coverPath;
+    }
+
+    private static string ResolveOutputPath(IStorageFolder folder, string desiredFileName,
+        SettingBean settingBean, string fallbackDirectory)
+    {
+        var resolvedName = ResolveFileNameWithConflict(folder, desiredFileName, settingBean);
+        var folderPath = folder.Path?.LocalPath;
+        return string.IsNullOrWhiteSpace(folderPath)
+            ? Path.Combine(fallbackDirectory, resolvedName)
+            : Path.Combine(folderPath, resolvedName);
     }
 
     internal static string? IsSkipStorage(SaveVo saveVo, SettingBean settingBean)
@@ -441,8 +799,10 @@ public class StorageService : IStorageService
 
     /// <param name="editedContent">The lyrics as edited on the online lyrics page, written as they are instead of
     /// being generated again; null to generate them.</param>
-    private static async Task WriteToFile(IStorageFolder folder, SaveVo saveVo, SettingBean settingBean,
-        string? editedContent = null)
+    /// <summary>Writes the lyrics and returns the file name stem they actually got, so that the audio and the
+    /// cover share it (including any conflict suffix like " (1)").</summary>
+    private static async Task<string> WriteToFile(IStorageFolder folder, SaveVo saveVo, SettingBean settingBean,
+        string? editedContent = null, SemaphoreSlim? fileGate = null)
     {
         var extension = settingBean.Param.OutputFileFormat.ToDescription().ToLower();
         var encoding = GlobalUtils.GetEncoding(settingBean.Param.Encoding);
@@ -453,11 +813,32 @@ public class StorageService : IStorageService
             : await LyricUtils.GetOutputContent(saveVo.LyricVo, settingBean);
 
         var isSingle = res.Count == 1;
+        var resolvedStem = filename;
 
         for (var i = 0; i < res.Count; i++)
         {
             var fullName = isSingle ? $"{filename}.{extension}" : $"{filename}-{i}.{extension}";
-            var file = await CreateOutputFileAsync(folder, fullName, settingBean);
+
+            // Concurrent saves pick their conflict suffix in here: resolving and creating must not interleave,
+            // otherwise two songs with the same name both believe " (1)" is still free.
+            var resolvedName = fullName;
+            IStorageFile file;
+            if (fileGate != null) await fileGate.WaitAsync();
+            try
+            {
+                resolvedName = ResolveFileNameWithConflict(folder, fullName, settingBean);
+                file = await folder.CreateFileAsync(resolvedName)
+                       ?? throw new IOException($"Unable to create output file: {resolvedName}");
+            }
+            finally
+            {
+                if (fileGate != null) fileGate.Release();
+            }
+
+            if (i == 0)
+            {
+                resolvedStem = Path.GetFileNameWithoutExtension(resolvedName);
+            }
 
             await using var stream = await file.OpenWriteAsync();
             await using var writer = new StreamWriter(stream, encoding);
@@ -465,13 +846,37 @@ public class StorageService : IStorageService
             await writer.WriteAsync(res[i]);
             await writer.FlushAsync();
         }
+
+        // Several lyric files are numbered "-0", "-1"; the audio still uses the plain stem.
+        if (!isSingle && resolvedStem.EndsWith("-0", StringComparison.Ordinal))
+        {
+            resolvedStem = resolvedStem[..^2];
+        }
+
+        return resolvedStem;
     }
 
-    private static async Task<IStorageFile> CreateOutputFileAsync(IStorageFolder folder, string desiredFileName, SettingBean settingBean)
+    private static async Task<IStorageFile> CreateOutputFileAsync(IStorageFolder folder, string desiredFileName,
+        SettingBean settingBean, SemaphoreSlim? fileGate = null)
     {
-        var resolvedFileName = ResolveFileNameWithConflict(folder, desiredFileName, settingBean);
-        return await folder.CreateFileAsync(resolvedFileName)
-               ?? throw new IOException($"Unable to create output file: {resolvedFileName}");
+        if (fileGate == null)
+        {
+            var resolved = ResolveFileNameWithConflict(folder, desiredFileName, settingBean);
+            return await folder.CreateFileAsync(resolved)
+                   ?? throw new IOException($"Unable to create output file: {resolved}");
+        }
+
+        await fileGate.WaitAsync();
+        try
+        {
+            var resolved = ResolveFileNameWithConflict(folder, desiredFileName, settingBean);
+            return await folder.CreateFileAsync(resolved)
+                   ?? throw new IOException($"Unable to create output file: {resolved}");
+        }
+        finally
+        {
+            fileGate.Release();
+        }
     }
 
     private static string ResolveFileNameWithConflict(IStorageFolder folder, string desiredFileName, SettingBean settingBean)
