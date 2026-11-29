@@ -555,26 +555,40 @@ public static partial class LyricUtils
     /// <summary>
     /// 推断歌词语言
     /// </summary>
-    private static LanguageEnum CertainLanguage(List<LyricLineVo> lineVos)
+    /// <summary>
+    /// The language profile is a ~1 MB XML tree; loading and parsing it for every song dominated batch saves.
+    /// Load it once for the process and guard the identifier, which is not documented as thread safe.
+    /// </summary>
+    private static readonly Lazy<RankedLanguageIdentifier> SharedLanguageIdentifier = new(() =>
     {
         var assembly = Assembly.GetExecutingAssembly();
         using var stream = assembly.GetManifestResourceStream(assembly.GetManifestResourceNames()
             .Single(str => str.EndsWith("Core14.profile.xml")));
         var factory = new RankedLanguageIdentifierFactory();
-        var identifier = factory.Load(stream);
+        return factory.Load(stream);
+    });
+
+    private static readonly object LanguageIdentifierLock = new();
+
+    private static LanguageEnum CertainLanguage(List<LyricLineVo> lineVos)
+    {
+        var identifier = SharedLanguageIdentifier.Value;
 
         var certainDict = new Dictionary<LanguageEnum, int>();
         foreach (var one in lineVos)
         {
-            var languages = identifier.Identify(one.Content);
+            string? isoCode;
+            lock (LanguageIdentifierLock)
+            {
+                isoCode = identifier.Identify(one.Content)?.FirstOrDefault()?.Item1.Iso639_3;
+            }
 
-            var tuple = languages?.First();
-            if (tuple == null)
+            if (string.IsNullOrEmpty(isoCode))
             {
                 continue;
             }
 
-            var languageEnum = CastLanguage(tuple.Item1.Iso639_3);
+            var languageEnum = CastLanguage(isoCode);
 
             if (!certainDict.TryAdd(languageEnum, 1))
             {

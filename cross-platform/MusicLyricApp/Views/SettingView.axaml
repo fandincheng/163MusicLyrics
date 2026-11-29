@@ -357,6 +357,38 @@
                         </arc:SettingsRow>
                     </arc:SettingsGroup>
 
+                    <arc:SettingsGroup Header="{loc:Loc Key=Settings.Group.Audio}"
+                                       Description="{loc:Loc Key=UI.AudioConvertHelp}">
+                        <arc:SettingsRow Header="{loc:Loc Key=UI.AudioConvertEnabled}">
+                            <arc:Switch AutomationProperties.Name="{loc:Loc Key=UI.AudioConvertEnabled}"
+                                        IsChecked="{Binding SettingParamViewModel.AudioConvertEnabled, Mode=TwoWay}" />
+                        </arc:SettingsRow>
+                        <arc:SettingsRow Header="{loc:Loc Key=UI.AudioConvertFormat}">
+                            <arc:Select ItemsSource="{Binding SettingParamViewModel.AudioConvertFormat.Items}"
+                                        SelectedItem="{Binding SettingParamViewModel.AudioConvertFormat.Selected}"
+                                        DisplayMemberBinding="{ReflectionBinding DisplayName}" />
+                        </arc:SettingsRow>
+                        <arc:SettingsRow Header="{loc:Loc Key=UI.AudioMp3Bitrate}">
+                            <arc:Input Label="{loc:Loc Key=UI.AudioMp3Bitrate}"
+                                       ErrorMessage="{Binding SettingParamViewModel.AudioConvertMp3Bitrate.Error}"
+                                       Text="{Binding SettingParamViewModel.AudioConvertMp3Bitrate.Text, Mode=TwoWay}" />
+                        </arc:SettingsRow>
+                        <arc:SettingsRow Header="{loc:Loc Key=UI.AudioFlacLevel}">
+                            <arc:Input Label="{loc:Loc Key=UI.AudioFlacLevel}"
+                                       ErrorMessage="{Binding SettingParamViewModel.AudioConvertFlacLevel.Error}"
+                                       Text="{Binding SettingParamViewModel.AudioConvertFlacLevel.Text, Mode=TwoWay}" />
+                        </arc:SettingsRow>
+                        <arc:SettingsRow Header="{loc:Loc Key=UI.AudioWriteMetadata}">
+                            <arc:Switch AutomationProperties.Name="{loc:Loc Key=UI.AudioWriteMetadata}"
+                                        IsChecked="{Binding SettingParamViewModel.AudioWriteMetadata, Mode=TwoWay}" />
+                        </arc:SettingsRow>
+                        <arc:SettingsRow Header="{loc:Loc Key=UI.AudioConverterPath}"
+                                         Description="{loc:Loc Key=UI.AudioConverterPathHint}">
+                            <arc:Input Label="{loc:Loc Key=UI.AudioConverterPath}"
+                                       Text="{Binding SettingParamViewModel.AudioConverterPath, Mode=TwoWay}" />
+                        </arc:SettingsRow>
+                    </arc:SettingsGroup>
+
                     <arc:SettingsGroup Header="{loc:Loc Key=Settings.Group.Naming}">
                         <arc:SettingsRow Header="{loc:Loc Key=UI.FileName}">
                             <arc:Input Label="{loc:Loc Key=UI.FileName}"
