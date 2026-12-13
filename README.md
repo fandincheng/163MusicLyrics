@@ -1,8 +1,25 @@
-[![Release](https://img.shields.io/github/v/release/jitwxs/163MusicLyrics.svg)](https://github.com/jitwxs/163MusicLyrics/releases)
+[![Release](https://img.shields.io/github/v/release/fandincheng/163MusicLyrics.svg)](https://github.com/fandincheng/163MusicLyrics/releases)
 ![Star](https://badgen.net/github/stars/jitwxs/163MusicLyrics)
-![GitHub all releases](https://img.shields.io/github/downloads/jitwxs/163MusicLyrics/total)
+![GitHub all releases](https://img.shields.io/github/downloads/fandincheng/163MusicLyrics/total)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Email](https://img.shields.io/badge/Email-jitwxs%40foxmail.com-brightgreen)](#)
+
+> ### ⚠️ 二次开发版本 Secondary Development Fork
+>
+> 本仓库是 [jitwxs/163MusicLyrics](https://github.com/jitwxs/163MusicLyrics) 的**二次开发版本（fork）**，非原作者发布。项目创意、主体代码与版权均归上游作者 [jitwxs](https://github.com/jitwxs) 所有，遵循原项目 Apache-2.0 许可。
+>
+> This repository is a **secondary development fork** of [jitwxs/163MusicLyrics](https://github.com/jitwxs/163MusicLyrics), not an official release. All credit for the original project belongs to its author.
+>
+> **本 fork 相对上游新增 / Added in this fork**
+>
+> - 下载音频时写入元数据：歌名、歌手、专辑、时长、封面、发行时间 Write audio tags on download
+> - 用自研 C++ 转换器（miniaudio + LAME + libFLAC）替代 ffmpeg，可导出 FLAC 或 MP3，无需任何外部可执行文件 A self-contained C++ converter replaces ffmpeg
+> - 整批下载完成后统一并行转换，音频文件名与歌词一致，单首失败保留原文件、不影响整批 Convert after the batch, keep the lrc file name, isolate failures
+> - 连接池复用、请求超时重试、批量并发等性能优化 Connection pooling, retries and bounded parallelism
+>
+> 发行版下载 [Releases](https://github.com/fandincheng/163MusicLyrics/releases) ｜ 最新代码分支 [`enhanced-v8.1`](https://github.com/fandincheng/163MusicLyrics/tree/enhanced-v8.1)
+>
+> 除上述改动外，其余功能、界面与上游保持一致；上游原有文档与致谢内容一并保留于下文。
 
 # 163MusicLyrics
 
@@ -83,6 +100,47 @@ Built with .NET 10, Avalonia, TKCode.Arc and AvaloniaEdit. See [cross-platform/R
 <a href="https://trendshift.io/repositories/12366?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-12366" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/12366" alt="jitwxs%2F163MusicLyrics | Trendshift" width="250" height="55"/></a>
 
 [![Star History Chart](https://api.star-history.com/chart?repos=jitwxs/163musiclyrics&type=date&legend=bottom-right)](https://www.star-history.com/?repos=jitwxs%2F163musiclyrics&type=date&legend=bottom-right)
+
+## 二次开发说明 Fork Notes
+
+### 与上游的关系 Relationship to upstream
+
+| 项目 Item | 说明 |
+| --- | --- |
+| 上游 Upstream | [jitwxs/163MusicLyrics](https://github.com/jitwxs/163MusicLyrics)，本 fork 基线 **v8.1.0**（`91bb32e`）|
+| 本仓库 This repo | [fandincheng/163MusicLyrics](https://github.com/fandincheng/163MusicLyrics)（个人二次开发，非官方）|
+| 许可证 License | Apache-2.0，与上游一致；上游版权声明保留 |
+
+分支与提交 Branches:
+
+| 分支 Branch | 基线 Base | 内容 |
+| --- | --- | --- |
+| `enhanced-v8.1` | v8.1.0 | 最新定制（推荐）|
+| `enhanced-v8.0` | v8.0.0 | 上一版定制存档 |
+| `master` | v7.3 | 早期定制（基于 ffmpeg 方案），保留备查 |
+
+### 改动范围 What changed
+
+- 新增 `cross-platform/AudioConverter/`：C++ 音频转换器（源码 + 预编译 `AudioConverter.exe`），使用 miniaudio 解码、LAME 编码 MP3、libFLAC 编码 FLAC，自写 ID3v2.4 与 Vorbis comment 标签、封面内嵌。静态链接，仅依赖系统 DLL。
+- 新增 `MusicLyricApp/Core/Service/AudioConvertService.cs`：批处理调度，一次进程处理整批任务，解析结果并按失败回退原文件。
+- 修改 `StorageService`：下载阶段只落地临时文件，整批结束后统一转换；音频、封面与歌词共用文件名主干；单首异常隔离。
+- 修改 `NetworkClientFactory`、`BaseNativeApi`、`LyricUtils`：连接池、超时重试、语言识别缓存。
+- 新增 6 个设置项与三语言文案，位于「设置 → 下载与缓存 → 音频转换与元数据」，**默认全部关闭**，关闭时行为与上游完全一致。
+
+### 构建 Build
+
+- 运行时：.NET 10 SDK（项目 `TargetFramework` 为 `net10.0`，未改动）
+- C++ 转换器：见 [`cross-platform/AudioConverter/README.md`](./cross-platform/AudioConverter/README.md)，含 Windows 交叉编译命令与依赖说明
+
+### 已知限制 Known limitations
+
+- 解码支持 MP3 / FLAC / WAV / OGG；m4a / AAC 源会保留原始文件（不转码、不丢歌）
+- MP3 采用 CBR 编码，暂不提供 VBR 选项
+- 发布包未签名，首次运行可能触发 Windows SmartScreen 提示
+
+### 反馈 Feedback
+
+本 fork 的问题请提交到本仓库 Issues；与定制无关的通用问题请反馈给上游项目。
 
 ### 参考 Reference
 
