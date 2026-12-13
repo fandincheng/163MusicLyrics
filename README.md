@@ -1,8 +1,24 @@
-[![Release](https://img.shields.io/github/v/release/jitwxs/163MusicLyrics.svg)](https://github.com/jitwxs/163MusicLyrics/releases)
+[![Release](https://img.shields.io/github/v/release/fandincheng/163MusicLyrics.svg)](https://github.com/fandincheng/163MusicLyrics/releases)
 ![Star](https://badgen.net/github/stars/jitwxs/163MusicLyrics)
-![GitHub all releases](https://img.shields.io/github/downloads/jitwxs/163MusicLyrics/total)
+![GitHub all releases](https://img.shields.io/github/downloads/fandincheng/163MusicLyrics/total)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Email](https://img.shields.io/badge/Email-jitwxs%40foxmail.com-brightgreen)](#)
+
+> ### ⚠️ 二次开发版本 Secondary Development Fork
+>
+> 本仓库是 [jitwxs/163MusicLyrics](https://github.com/jitwxs/163MusicLyrics) 的**二次开发版本（fork）**，非原作者发布。项目创意、主体代码与版权均归上游作者 [jitwxs](https://github.com/jitwxs) 所有，遵循原项目 Apache-2.0 许可。
+>
+> This repository is a **secondary development fork** of [jitwxs/163MusicLyrics](https://github.com/jitwxs/163MusicLyrics), not an official release. All credit for the original project belongs to its author.
+>
+> **本分支基准 Base: 上游 v7.3**（`master` 为早期定制，音频转换仍调用 ffmpeg）。后续版本改用自研 C++ 转换器、无需 ffmpeg：
+>
+> - 最新定制代码 [`enhanced-v8.1`](https://github.com/fandincheng/163MusicLyrics/tree/enhanced-v8.1)（基于上游 v8.1.0）
+> - 上一版存档 [`enhanced-v8.0`](https://github.com/fandincheng/163MusicLyrics/tree/enhanced-v8.0)（基于上游 v8.0.0）
+> - 发行版下载 [Releases](https://github.com/fandincheng/163MusicLyrics/releases)
+>
+> 两版共同的新增能力 / Added in this fork：下载音频写入元数据（歌名、歌手、专辑、时长、封面、发行时间）；`enhanced-v8.x` 另以自研 C++ 转换器（miniaudio + LAME + libFLAC）替代 ffmpeg，可导出 FLAC / MP3；整批下载完成后统一并行转换，音频与歌词同名，单首失败不影响整批；连接池复用、超时重试、批量并发等性能优化。
+>
+> 除上述改动外，其余功能、界面与上游保持一致；上游原有文档与致谢内容一并保留于下文。
 
 ### How To Use
 
@@ -52,6 +68,14 @@ the project, if you are willing to contribute, you can:
 ### Stargazers over time
 
 [![Stargazers over time](https://starchart.cc/jitwxs/163MusicLyrics.svg)](https://starchart.cc/jitwxs/163MusicLyrics)
+
+## 二次开发说明 Fork Notes
+
+本仓库为个人二次开发版本，`master` 基于上游 **v7.3**，非官方发布，版权归上游作者，遵循 Apache-2.0。
+
+本分支（v7.3 基线）的改动：下载音频时写入歌名 / 歌手 / 专辑 / 时长 / 封面 / 发行时间；音频转码通过 ffmpeg 完成；整批下载完成后统一转换、音频与歌词同名、单首失败隔离；连接池与批量并行等性能优化。相关设置默认关闭，关闭时行为与上游一致。
+
+更新版本（无需 ffmpeg，改用自研 C++ 转换器）见 [`enhanced-v8.1`](https://github.com/fandincheng/163MusicLyrics/tree/enhanced-v8.1)。
 
 ### Reference
 
