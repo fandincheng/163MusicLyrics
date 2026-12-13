@@ -1,5 +1,8 @@
 # 跨平台桌面版开发
 
+> **二次开发版本**：本目录所属仓库是 [jitwxs/163MusicLyrics](https://github.com/jitwxs/163MusicLyrics) 的 fork，新增了音频元数据写入与自研 C++ 转码（替代 ffmpeg），详见[仓库根目录说明](../README.md)与 [`AudioConverter/README.md`](./AudioConverter/README.md)。
+
+
 本目录是 .NET 10 + Avalonia 12.1 + TKCode.Arc 桌面应用，采用 CommunityToolkit.Mvvm。
 仓库中的 `archive-winform/` 是旧版 Windows Forms 实现，`prototype/` 是界面原型，均不参与本解决方案编译。
 
